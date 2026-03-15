@@ -122,13 +122,13 @@ def compute_score_subem(solution_str, ground_truth, method='strict', format_scor
     """
     answer = extract_solution(solution_str=solution_str)
     do_print = random.randint(1, 64) == 1
-    
+
     if do_print:
         print(f"--------------------------------")
         print(f"Golden answers: {ground_truth['target']}")
         print(f"Extracted answer: {answer}")
         print(f"Solution string: {solution_str}")
-    
+
     if answer is None:
         return 0
     else:
@@ -136,3 +136,34 @@ def compute_score_subem(solution_str, ground_truth, method='strict', format_scor
             return score
         else:
             return format_score
+
+
+# ============ F1 SCORING (added for search bonus reward) ============
+
+def compute_f1_single(prediction, ground_truth):
+    """Compute F1 score between prediction and a single ground truth string."""
+    pred_tokens = normalize_answer(prediction).split()
+    gt_tokens = normalize_answer(ground_truth).split()
+
+    if len(pred_tokens) == 0 or len(gt_tokens) == 0:
+        return 0.0
+
+    common = set(pred_tokens) & set(gt_tokens)
+    if len(common) == 0:
+        return 0.0
+
+    precision = len(common) / len(pred_tokens)
+    recall = len(common) / len(gt_tokens)
+    return 2 * (precision * recall) / (precision + recall)
+
+
+def compute_score_f1(solution_str, ground_truth, format_score=0., **kwargs):
+    """F1-based scoring. Returns max F1 across all valid answers."""
+    answer = extract_solution(solution_str=solution_str)
+
+    if answer is None:
+        return 0.0
+
+    # Take max F1 across all valid answers
+    max_f1 = max(compute_f1_single(answer, gt) for gt in ground_truth['target'])
+    return max_f1

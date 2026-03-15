@@ -273,7 +273,12 @@ def compute_data_metrics(batch, use_critic=True):
         metrics['env/number_of_valid_action'] = float(np.array(batch.meta_info['valid_action_stats'], dtype=np.int16).mean())
         metrics['env/ratio_of_valid_action'] = float((np.array(batch.meta_info['valid_action_stats'], dtype=np.int16) / np.array(batch.meta_info['turns_stats'], dtype=np.int16)).mean())
     if 'valid_search_stats' in batch.meta_info:
-        metrics['env/number_of_valid_search'] = float(np.array(batch.meta_info['valid_search_stats'], dtype=np.int16).mean())
+        search_arr = np.array(batch.meta_info['valid_search_stats'], dtype=np.int16)
+        metrics['env/number_of_valid_search'] = float(search_arr.mean())
+        metrics['env/number_of_valid_search/p50'] = float(np.percentile(search_arr, 50))
+        metrics['env/number_of_valid_search/p90'] = float(np.percentile(search_arr, 90))
+        metrics['env/number_of_valid_search/p95'] = float(np.percentile(search_arr, 95))
+        metrics['env/number_of_valid_search/frac_2hop'] = float((search_arr >= 2).mean())
 
 
     return metrics

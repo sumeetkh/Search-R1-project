@@ -97,6 +97,198 @@ class RewardManager():
         return reward_tensor
 
 
+# ============ F1 + SEARCH BONUS REWARD MANAGER ============
+
+class RewardManagerF1SearchBonus():
+    """Reward manager with F1 scoring + search bonus.
+
+    Reward = F1(pred, gold) + alpha * (1 if n_searches >= 2 else 0) * (F1 > threshold)
+    """
+
+    def __init__(self, tokenizer, num_examine, alpha=0.5, f1_threshold=0.3) -> None:
+        self.tokenizer = tokenizer
+        self.num_examine = num_examine
+        self.alpha = alpha
+        self.f1_threshold = f1_threshold
+
+    def __call__(self, data: DataProto):
+        if 'rm_scores' in data.batch.keys():
+            return data.batch['rm_scores']
+
+        reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
+
+        # Get search counts from meta_info (tracked during rollout)
+        search_counts = data.meta_info.get('valid_search_stats', [0] * len(data))
+
+        already_print_data_sources = {}
+
+        for i in range(len(data)):
+            data_item = data[i]
+
+            prompt_ids = data_item.batch['prompts']
+            prompt_length = prompt_ids.shape[-1]
+            valid_prompt_length = data_item.batch['attention_mask'][:prompt_length].sum()
+            valid_prompt_ids = prompt_ids[-valid_prompt_length:]
+
+            response_ids = data_item.batch['responses']
+            valid_response_length = data_item.batch['attention_mask'][prompt_length:].sum()
+            valid_response_ids = response_ids[:valid_response_length]
+
+            sequences = torch.cat((valid_prompt_ids, valid_response_ids))
+            sequences_str = self.tokenizer.decode(sequences)
+
+            ground_truth = data_item.non_tensor_batch['reward_model']['ground_truth']
+            data_source = data_item.non_tensor_batch['data_source']
+
+            # Compute F1 score
+            f1_score = qa_em.compute_score_f1(solution_str=sequences_str, ground_truth=ground_truth)
+
+            # Get number of searches for this sample
+            n_searches = search_counts[i] if i < len(search_counts) else 0
+
+            # Apply search bonus: F1 + alpha * (1 if n_searches >= 2 else 0) * (F1 > threshold)
+            search_bonus = self.alpha * (1 if n_searches >= 2 else 0) * (1.0 if f1_score > self.f1_threshold else 0.0)
+            final_score = f1_score + search_bonus
+
+            reward_tensor[i, valid_response_length - 1] = final_score
+
+            if data_source not in already_print_data_sources:
+                already_print_data_sources[data_source] = 0
+
+            if already_print_data_sources[data_source] < self.num_examine:
+                already_print_data_sources[data_source] += 1
+                print(f"[F1+Search] F1={f1_score:.3f}, searches={n_searches}, bonus={search_bonus:.3f}, total={final_score:.3f}")
+                print(sequences_str)
+
+        return reward_tensor
+
+class RewardManagerEMSearchBonus():
+    """EM reward + search bonus.
+
+    Reward = EM(pred, gold) + alpha * (1 if n_searches >= 2 else 0) * (EM == 1)
+    Only gives search bonus when the answer is correct.
+    """
+
+    def __init__(self, tokenizer, num_examine, alpha=0.5) -> None:
+        self.tokenizer = tokenizer
+        self.num_examine = num_examine
+        self.alpha = alpha
+
+    def __call__(self, data: DataProto):
+        if 'rm_scores' in data.batch.keys():
+            return data.batch['rm_scores']
+
+        reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
+        search_counts = data.meta_info.get('valid_search_stats', [0] * len(data))
+        already_print_data_sources = {}
+
+        for i in range(len(data)):
+            data_item = data[i]
+
+            prompt_ids = data_item.batch['prompts']
+            prompt_length = prompt_ids.shape[-1]
+            valid_prompt_length = data_item.batch['attention_mask'][:prompt_length].sum()
+            valid_prompt_ids = prompt_ids[-valid_prompt_length:]
+
+            response_ids = data_item.batch['responses']
+            valid_response_length = data_item.batch['attention_mask'][prompt_length:].sum()
+            valid_response_ids = response_ids[:valid_response_length]
+
+            sequences = torch.cat((valid_prompt_ids, valid_response_ids))
+            sequences_str = self.tokenizer.decode(sequences)
+
+            ground_truth = data_item.non_tensor_batch['reward_model']['ground_truth']
+            data_source = data_item.non_tensor_batch['data_source']
+
+            # Compute EM score (0 or 1)
+            compute_score_fn = _select_rm_score_fn(data_source)
+            em_score = compute_score_fn(solution_str=sequences_str, ground_truth=ground_truth)
+
+            # Search bonus only when correct and used 2+ searches
+            n_searches = search_counts[i] if i < len(search_counts) else 0
+            search_bonus = self.alpha * (1 if n_searches >= 2 else 0) * (1.0 if em_score == 1.0 else 0.0)
+            final_score = em_score + search_bonus
+
+            reward_tensor[i, valid_response_length - 1] = final_score
+
+            if data_source not in already_print_data_sources:
+                already_print_data_sources[data_source] = 0
+
+            if already_print_data_sources[data_source] < self.num_examine:
+                already_print_data_sources[data_source] += 1
+                print(f"[EM+Search] EM={em_score:.1f}, searches={n_searches}, bonus={search_bonus:.3f}, total={final_score:.3f}")
+
+        return reward_tensor
+
+class RewardManagerEMExplorationBonus():
+    """EM reward + strong conditional bonus + small unconditional exploration bonus.
+
+    Reward = EM + 2.0 * (n_searches >= 2) * (EM == 1)   # strong bonus for correct 2-hop
+           + 0.1 * (n_searches >= 2)                      # small bonus for any 2-hop attempt
+
+    Reward landscape:
+        1-hop correct:  1.0
+        2-hop correct:  3.1  (strong incentive)
+        2-hop wrong:    0.1  (keeps 2-hop exploration alive)
+        1-hop wrong:    0.0
+    """
+
+    def __init__(self, tokenizer, num_examine, search_bonus=2.0, exploration_bonus=0.1) -> None:
+        self.tokenizer = tokenizer
+        self.num_examine = num_examine
+        self.search_bonus = search_bonus
+        self.exploration_bonus = exploration_bonus
+
+    def __call__(self, data: DataProto):
+        if 'rm_scores' in data.batch.keys():
+            return data.batch['rm_scores']
+
+        reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
+        search_counts = data.meta_info.get('valid_search_stats', [0] * len(data))
+        already_print_data_sources = {}
+
+        for i in range(len(data)):
+            data_item = data[i]
+
+            prompt_ids = data_item.batch['prompts']
+            prompt_length = prompt_ids.shape[-1]
+            valid_prompt_length = data_item.batch['attention_mask'][:prompt_length].sum()
+            valid_prompt_ids = prompt_ids[-valid_prompt_length:]
+
+            response_ids = data_item.batch['responses']
+            valid_response_length = data_item.batch['attention_mask'][prompt_length:].sum()
+            valid_response_ids = response_ids[:valid_response_length]
+
+            sequences = torch.cat((valid_prompt_ids, valid_response_ids))
+            sequences_str = self.tokenizer.decode(sequences)
+
+            ground_truth = data_item.non_tensor_batch['reward_model']['ground_truth']
+            data_source = data_item.non_tensor_batch['data_source']
+
+            compute_score_fn = _select_rm_score_fn(data_source)
+            em_score = compute_score_fn(solution_str=sequences_str, ground_truth=ground_truth)
+
+            n_searches = search_counts[i] if i < len(search_counts) else 0
+            multi_hop = 1 if n_searches >= 2 else 0
+
+            conditional_bonus  = self.search_bonus * multi_hop * (1.0 if em_score == 1.0 else 0.0)
+            unconditional_bonus = self.exploration_bonus * multi_hop
+            final_score = em_score + conditional_bonus + unconditional_bonus
+
+            reward_tensor[i, valid_response_length - 1] = final_score
+
+            if data_source not in already_print_data_sources:
+                already_print_data_sources[data_source] = 0
+
+            if already_print_data_sources[data_source] < self.num_examine:
+                already_print_data_sources[data_source] += 1
+                print(f"[EM+Explore] EM={em_score:.1f}, searches={n_searches}, cond={conditional_bonus:.2f}, uncond={unconditional_bonus:.2f}, total={final_score:.2f}")
+
+        return reward_tensor
+
+# ============ END F1 + SEARCH BONUS ============
+
+
 import ray
 import hydra
 
@@ -180,10 +372,25 @@ def main_task(config):
         role_worker_mapping[Role.RewardModel] = ray.remote(RewardModelWorker)
         mapping[Role.RewardModel] = global_pool_id
 
-    reward_fn = RewardManager(tokenizer=tokenizer, num_examine=0)
+    # ---- Reward function selection ----
+    # Set exactly one of these to True:
+    use_em                    = False  # plain EM (original)
+    use_f1_search_bonus       = False  # F1 + search bonus
+    use_em_search_bonus       = False  # EM + conditional search bonus
+    use_em_exploration_bonus  = True   # EM + strong conditional + small unconditional (encourages 2-hop exploration)
 
-    # Note that we always use function-based RM for validation
-    val_reward_fn = RewardManager(tokenizer=tokenizer, num_examine=1)
+    if use_f1_search_bonus:
+        reward_fn     = RewardManagerF1SearchBonus(tokenizer=tokenizer, num_examine=0, alpha=0.5, f1_threshold=0.3)
+        val_reward_fn = RewardManagerF1SearchBonus(tokenizer=tokenizer, num_examine=1, alpha=0.5, f1_threshold=0.3)
+    elif use_em_search_bonus:
+        reward_fn     = RewardManagerEMSearchBonus(tokenizer=tokenizer, num_examine=0, alpha=0.5)
+        val_reward_fn = RewardManagerEMSearchBonus(tokenizer=tokenizer, num_examine=1, alpha=0.5)
+    elif use_em_exploration_bonus:
+        reward_fn     = RewardManagerEMExplorationBonus(tokenizer=tokenizer, num_examine=0, search_bonus=2.0, exploration_bonus=0.1)
+        val_reward_fn = RewardManagerEMExplorationBonus(tokenizer=tokenizer, num_examine=1, search_bonus=2.0, exploration_bonus=0.1)
+    else:  # plain EM
+        reward_fn     = RewardManager(tokenizer=tokenizer, num_examine=0)
+        val_reward_fn = RewardManager(tokenizer=tokenizer, num_examine=1)
 
     resource_pool_manager = ResourcePoolManager(resource_pool_spec=resource_pool_spec, mapping=mapping)
     trainer = RayPPOTrainer(config=config,
