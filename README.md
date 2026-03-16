@@ -2,9 +2,10 @@
 
 ---
 
-## CS234 Course Project Fork
+## Project Fork
 
-This repository is a fork of [Search-R1](https://github.com/PeterGriffinJin/Search-R1) by PeterGriffinJin et al., used as a base for a CS234 (Reinforcement Learning) course project at Stanford.
+This repository is a fork of [Search-R1](https://github.com/PeterGriffinJin/Search-R1) by PeterGriffinJin et al., 
+used as a bae for a project
 
 ### Additions
 - Multi-hop reward shaping: F1+search bonus, EM+search bonus, and exploration bonus reward managers
