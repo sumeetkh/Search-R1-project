@@ -1,5 +1,21 @@
 # Search-R1: Train your LLMs to reason and call a search engine with reinforcement learning
 
+---
+
+## CS234 Course Project Fork
+
+This repository is a fork of [Search-R1](https://github.com/PeterGriffinJin/Search-R1) by PeterGriffinJin et al., used as a base for a CS234 (Reinforcement Learning) course project at Stanford.
+
+### Additions
+- Multi-hop reward shaping: F1+search bonus, EM+search bonus, and exploration bonus reward managers
+- Biased training data generation scripts (configurable HotpotQA/NQ sampling ratios)
+- Evaluation scripts across NQ, HotpotQA, and MuSiQue datasets with search behavior tracking
+- Per-trajectory search statistics (p50/p90/p95 percentiles, 2-hop fraction) logged to wandb
+
+All original code, models, and licenses from the original authors are preserved below.
+
+---
+
 <div align="center">
   <img src="https://raw.githubusercontent.com/PeterGriffinJin/Search-R1/main/public/logo.png" alt="logo" width="300"/>
 </div>
